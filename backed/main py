@@ -1,0 +1,216 @@
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from datetime import datetime
+import json
+import os
+import uuid
+import aiofiles
+
+app = FastAPI(
+    title="Kobo Clone Mobile API",
+    description="A mobile-friendly data collection platform",
+    version="1.0.0"
+)
+
+# CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Data directory
+DATA_DIR = "backend/data"
+FORMS_FILE = os.path.join(DATA_DIR, "forms.json")
+SUBMISSIONS_FILE = os.path.join(DATA_DIR, "submissions.json")
+
+# Create data directory if it doesn't exist
+os.makedirs(DATA_DIR, exist_ok=True)
+
+# Initialize empty files if they don't exist
+if not os.path.exists(FORMS_FILE):
+    with open(FORMS_FILE, 'w') as f:
+        json.dump([], f)
+
+if not os.path.exists(SUBMISSIONS_FILE):
+    with open(SUBMISSIONS_FILE, 'w') as f:
+        json.dump([], f)
+
+class FormCreate(BaseModel):
+    name: str
+    description: str = ""
+    questions: list
+
+class SubmissionCreate(BaseModel):
+    form_id: str
+    responses: dict
+    device_info: dict = None
+
+@app.get("/")
+async def read_root():
+    return {
+        "message": "Kobo Clone API is running!",
+        "version": "1.0.0",
+        "endpoints": {
+            "forms": "/forms",
+            "submissions": "/submissions",
+            "docs": "/docs"
+        }
+    }
+
+@app.get("/health")
+async def health_check():
+    return {"status": "healthy", "timestamp": datetime.now().isoformat()}
+
+@app.post("/forms", status_code=201)
+async def create_form(form: FormCreate):
+    try:
+        async with aiofiles.open(FORMS_FILE, 'r') as f:
+            content = await f.read()
+            forms = json.loads(content) if content else []
+        
+        form_data = {
+            "id": str(uuid.uuid4()),
+            "name": form.name,
+            "description": form.description,
+            "questions": form.questions,
+            "created_at": datetime.now().isoformat(),
+            "updated_at": datetime.now().isoformat()
+        }
+        
+        forms.append(form_data)
+        
+        async with aiofiles.open(FORMS_FILE, 'w') as f:
+            await f.write(json.dumps(forms, indent=2))
+        
+        return form_data
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error creating form: {str(e)}")
+
+@app.get("/forms")
+async def get_forms():
+    try:
+        async with aiofiles.open(FORMS_FILE, 'r') as f:
+            content = await f.read()
+            forms = json.loads(content) if content else []
+        return forms
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error reading forms: {str(e)}")
+
+@app.get("/forms/{form_id}")
+async def get_form(form_id: str):
+    try:
+        async with aiofiles.open(FORMS_FILE, 'r') as f:
+            content = await f.read()
+            forms = json.loads(content) if content else []
+        
+        for form in forms:
+            if form["id"] == form_id:
+                return form
+        
+        raise HTTPException(status_code=404, detail="Form not found")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error reading form: {str(e)}")
+
+@app.post("/submissions", status_code=201)
+async def create_submission(submission: SubmissionCreate):
+    try:
+        # Verify form exists
+        async with aiofiles.open(FORMS_FILE, 'r') as f:
+            content = await f.read()
+            forms = json.loads(content) if content else []
+        
+        form_exists = any(form["id"] == submission.form_id for form in forms)
+        if not form_exists:
+            raise HTTPException(status_code=404, detail="Form not found")
+        
+        # Load existing submissions
+        async with aiofiles.open(SUBMISSIONS_FILE, 'r') as f:
+            content = await f.read()
+            submissions = json.loads(content) if content else []
+        
+        submission_data = {
+            "id": str(uuid.uuid4()),
+            "form_id": submission.form_id,
+            "responses": submission.responses,
+            "device_info": submission.device_info or {},
+            "submitted_at": datetime.now().isoformat()
+        }
+        
+        submissions.append(submission_data)
+        
+        async with aiofiles.open(SUBMISSIONS_FILE, 'w') as f:
+            await f.write(json.dumps(submissions, indent=2))
+        
+        return submission_data
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error creating submission: {str(e)}")
+
+@app.get("/submissions")
+async def get_all_submissions():
+    try:
+        async with aiofiles.open(SUBMISSIONS_FILE, 'r') as f:
+            content = await f.read()
+            submissions = json.loads(content) if content else []
+        return submissions
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error reading submissions: {str(e)}")
+
+@app.get("/forms/{form_id}/submissions")
+async def get_form_submissions(form_id: str):
+    try:
+        async with aiofiles.open(SUBMISSIONS_FILE, 'r') as f:
+            content = await f.read()
+            submissions = json.loads(content) if content else []
+        
+        form_submissions = [s for s in submissions if s["form_id"] == form_id]
+        return form_submissions
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error reading submissions: {str(e)}")
+
+@app.delete("/forms/{form_id}")
+async def delete_form(form_id: str):
+    try:
+        async with aiofiles.open(FORMS_FILE, 'r') as f:
+            content = await f.read()
+            forms = json.loads(content) if content else []
+        
+        # Find and remove form
+        original_count = len(forms)
+        forms = [f for f in forms if f["id"] != form_id]
+        
+        if len(forms) == original_count:
+            raise HTTPException(status_code=404, detail="Form not found")
+        
+        # Save updated forms
+        async with aiofiles.open(FORMS_FILE, 'w') as f:
+            await f.write(json.dumps(forms, indent=2))
+        
+        # Also remove related submissions
+        async with aiofiles.open(SUBMISSIONS_FILE, 'r') as f:
+            content = await f.read()
+            submissions = json.loads(content) if content else []
+        
+        submissions = [s for s in submissions if s["form_id"] != form_id]
+        
+        async with aiofiles.open(SUBMISSIONS_FILE, 'w') as f:
+            await f.write(json.dumps(submissions, indent=2))
+        
+        return {"message": "Form and its submissions deleted successfully"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error deleting form: {str(e)}")
+
+if __name__ == "__main__":
+    import uvicorn
+    print("Starting Kobo Clone Server...")
+    print("API Documentation: http://localhost:8000/docs")
+    print("Health Check: http://localhost:8000/health")
+    uvicorn.run(app, host="0.0.0.0", port=8000, reload=True)
